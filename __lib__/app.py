@@ -625,10 +625,14 @@ def edit_image_interface(input_image, prompt, request: gr.Request, progress=gr.P
         client_ip = request.client.host
         x_forwarded_for = dict(request.headers).get('x-forwarded-for')
         if x_forwarded_for:
-            client_ip = x_forwarded_for
+            # 只取第一个有效IP
+            client_ip = x_forwarded_for.split(",")[0].strip()
         if client_ip not in util.IP_Dict:
             util.IP_Dict[client_ip] = 0
         util.IP_Dict[client_ip] += 1
+
+        # 立即查询并缓存IP归属地，避免后续一直为Unknown
+        query_ip_country(client_ip)
 
         if input_image is None:
             return "", None, "❌ Please upload an image first", gr.update(visible=False)
@@ -748,7 +752,10 @@ def multi_image_edit_interface(input_image1, input_image2, input_image3, prompt,
         client_ip = request.client.host
         x_forwarded_for = dict(request.headers).get('x-forwarded-for')
         if x_forwarded_for:
-            client_ip = x_forwarded_for
+            # 只取第一个有效IP
+            client_ip = x_forwarded_for.split(",")[0].strip()
+        # 立即查询并缓存IP归属地，避免后续一直为Unknown
+        query_ip_country(client_ip)
         
         images = [img for img in [input_image1, input_image2, input_image3] if img is not None]
         
@@ -879,7 +886,10 @@ def text_to_image_interface(prompt, aspect_ratio, request: gr.Request, progress=
         client_ip = request.client.host
         x_forwarded_for = dict(request.headers).get('x-forwarded-for')
         if x_forwarded_for:
-            client_ip = x_forwarded_for
+            # 只取第一个有效IP
+            client_ip = x_forwarded_for.split(",")[0].strip()
+        # 立即查询并缓存IP归属地，避免后续一直为Unknown
+        query_ip_country(client_ip)
         
         if not prompt or prompt.strip() == "":
             return "", "❌ Please enter a prompt", gr.update(visible=False)
@@ -1033,7 +1043,10 @@ def image_upscale_interface(input_image, request: gr.Request, progress=gr.Progre
         client_ip = request.client.host
         x_forwarded_for = dict(request.headers).get('x-forwarded-for')
         if x_forwarded_for:
-            client_ip = x_forwarded_for
+            # 只取第一个有效IP
+            client_ip = x_forwarded_for.split(",")[0].strip()
+        # 立即查询并缓存IP归属地，避免后续一直为Unknown
+        query_ip_country(client_ip)
         
         if input_image is None:
             return "", "❌ Please upload an image first", gr.update(visible=False)
@@ -1163,7 +1176,10 @@ def face_swap_interface(target_editor, source_face_image, request: gr.Request, p
         client_ip = request.client.host
         x_forwarded_for = dict(request.headers).get('x-forwarded-for')
         if x_forwarded_for:
-            client_ip = x_forwarded_for
+            # 只取第一个有效IP
+            client_ip = x_forwarded_for.split(",")[0].strip()
+        # 立即查询并缓存IP归属地，避免后续一直为Unknown
+        query_ip_country(client_ip)
         
         # 从ImageEditor提取图片和mask
         target_image = None
@@ -1317,7 +1333,10 @@ def watermark_removal_interface(input_image, force_removal, request: gr.Request,
         client_ip = request.client.host
         x_forwarded_for = dict(request.headers).get('x-forwarded-for')
         if x_forwarded_for:
-            client_ip = x_forwarded_for
+            # 只取第一个有效IP
+            client_ip = x_forwarded_for.split(",")[0].strip()
+        # 立即查询并缓存IP归属地，避免后续一直为Unknown
+        query_ip_country(client_ip)
         
         if input_image is None:
             return "", "❌ Please upload an image", gr.update(visible=False)
