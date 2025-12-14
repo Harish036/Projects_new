@@ -719,7 +719,7 @@ def edit_image_interface(input_image, prompt, request: gr.Request, progress=gr.P
             result_html = create_result_image_html(result_url)
             action_html = create_action_buttons_html(task_uuid, input_image_url, result_url, prompt, is_restricted, show_like_tip)
             set_active_task(client_ip, False)  # 解锁任务
-            print(f"✅ [Single Edit] Completed - IP: {client_ip}, TaskUUID: {task_uuid}, Result: {result_url[:80]}...", flush=True)
+            print(f"✅ [Single Edit] Completed - IP: {client_ip}, TaskUUID: {task_uuid}, Result: {result_url}...", flush=True)
             
             # 添加模式提示
             if use_high_speed_mode:
