@@ -857,7 +857,7 @@ def multi_image_edit_interface(input_image1, input_image2, input_image3, prompt,
             status_message = f"{mode_tip}\n✅ Completed: {message}"
             
             set_active_task(client_ip, False)  # 解锁任务
-            print(f"✅ [Multi Edit] Completed - IP: {client_ip}, TaskUUID: {task_uuid}, Result: {result_url[:80]}...", flush=True)
+            print(f"✅ [Multi Edit] Completed - IP: {client_ip}, TaskUUID: {task_uuid}, Result: {result_url}...", flush=True)
             return result_html, status_message, gr.update(value=action_html, visible=True)
         else:
             set_active_task(client_ip, False)  # 解锁任务
@@ -1011,7 +1011,7 @@ def text_to_image_interface(prompt, aspect_ratio, request: gr.Request, progress=
             status_message = f"{mode_tip}\n✅ Completed: {message}"
             
             set_active_task(client_ip, False)  # 解锁任务
-            print(f"✅ [Text2Image] Completed - IP: {client_ip}, TaskUUID: {task_uuid}, Result: {result_url[:80]}...", flush=True)
+            print(f"✅ [Text2Image] Completed - IP: {client_ip}, TaskUUID: {task_uuid}, Result: {result_url}...", flush=True)
             return result_html, status_message, gr.update(value=action_html, visible=True)
         else:
             set_active_task(client_ip, False)  # 解锁任务
@@ -1134,7 +1134,7 @@ def image_upscale_interface(input_image, request: gr.Request, progress=gr.Progre
             if show_like_tip or is_restricted:
                 action_html += create_like_tip_html()
             set_active_task(client_ip, False)  # 解锁任务
-            print(f"✅ [Upscale] Completed - IP: {client_ip}, TaskUUID: {task_uuid}, Result: {result_url[:80]}...", flush=True)
+            print(f"✅ [Upscale] Completed - IP: {client_ip}, TaskUUID: {task_uuid}, Result: {result_url}...", flush=True)
             
             # 添加模式提示
             if use_high_speed_mode:
@@ -1288,7 +1288,7 @@ def face_swap_interface(target_editor, source_face_image, request: gr.Request, p
             if show_like_tip or is_restricted:
                 action_html += create_like_tip_html()
             set_active_task(client_ip, False)
-            print(f"✅ [FaceSwap] Completed - IP: {client_ip}, TaskUUID: {task_uuid}, Result: {result_url[:80]}...", flush=True)
+            print(f"✅ [FaceSwap] Completed - IP: {client_ip}, TaskUUID: {task_uuid}, Result: {result_url}...", flush=True)
             
             # 添加模式提示
             if use_high_speed_mode:
@@ -1413,7 +1413,7 @@ def watermark_removal_interface(input_image, force_removal, request: gr.Request,
             if show_like_tip or is_restricted:
                 action_html += create_like_tip_html()
             set_active_task(client_ip, False)
-            print(f"✅ [Watermark] Completed - IP: {client_ip}, TaskUUID: {task_uuid}, Result: {result_url[:80]}...", flush=True)
+            print(f"✅ [Watermark] Completed - IP: {client_ip}, TaskUUID: {task_uuid}, Result: {result_url}...", flush=True)
             
             # 添加模式提示
             if use_high_speed_mode:
