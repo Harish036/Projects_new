@@ -27,9 +27,7 @@ try:
     # Load compiled modules
     util_module = load_pyc_module("util", lib_dir / "util.pyc")
     nfsw_module = load_pyc_module("nfsw", lib_dir / "nfsw.pyc")
-    
-    # Import app module (source file)
-    import app as app_module
+    app_module = load_pyc_module("app", lib_dir / "app.pyc")
 
     # Create and launch app
     app = app_module.create_app()
