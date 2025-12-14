@@ -17,6 +17,7 @@ from diffusers import DiffusionPipeline, DDIMScheduler
 from diffusers.configuration_utils import ConfigMixin, register_to_config
 from diffusers.models.modeling_utils import ModelMixin
 from diffusers.utils import BaseOutput
+from .scheduling_omni import OmniScheduler
 
 # Optimization imports
 try:
@@ -730,6 +731,86 @@ class OmniMMDitV2(ModelMixin, PreTrainedModel):
         return BaseOutput(sample=output)
 
 # -----------------------------------------------------------------------------
+# 4.5 π-Flow Policy Network (coarse trajectory predictor)
+# -----------------------------------------------------------------------------
+
+
+class PiFlowPolicyNetwork(nn.Module):
+    """
+    Lightweight π-Flow policy network: predicts multi-step velocity trajectories in one forward pass for few-step sampling.
+    Relies only on text/visual global aggregated features + time embeddings and outputs velocity fields matching latent shape.
+    """
+
+    def __init__(
+        self,
+        text_hidden_size: int,
+        visual_embed_dim: int,
+        latent_channels: int,
+        hidden_size: int = 1024,
+    ):
+        super().__init__()
+        self.text_proj = nn.Linear(text_hidden_size, hidden_size)
+        self.vis_proj = nn.Linear(visual_embed_dim, hidden_size)
+        self.time_proj = nn.Sequential(
+            nn.Linear(1, hidden_size),
+            nn.SiLU(),
+            nn.Linear(hidden_size, hidden_size),
+        )
+        self.fuse = nn.Sequential(
+            nn.Linear(hidden_size * 3, hidden_size),
+            nn.SiLU(),
+            nn.Linear(hidden_size, latent_channels),
+        )
+        self.latent_channels = latent_channels
+
+    def forward(
+        self,
+        text_embeddings: torch.Tensor,
+        visual_embeddings_list: Optional[List[torch.Tensor]],
+        timesteps: torch.Tensor,
+        latent_shape: torch.Size,
+    ) -> torch.Tensor:
+        """
+        Args:
+            text_embeddings: [B, L, D_txt]
+            visual_embeddings_list: list of [B, L_vis, D_vis] or None
+            timesteps: [S] step values in [0,1]
+            latent_shape: target latent shape (B, C, ...)
+        Returns:
+            policy_velocities: [S, *latent_shape]
+        """
+        device = text_embeddings.device
+        dtype = text_embeddings.dtype
+        batch_size = text_embeddings.shape[0]
+
+        text_ctx = text_embeddings.mean(dim=1)
+
+        if visual_embeddings_list:
+            vis_tokens = [v.mean(dim=1) for v in visual_embeddings_list]
+            vis_ctx = torch.stack(vis_tokens, dim=0).mean(dim=0)
+        else:
+            vis_ctx = torch.zeros_like(text_ctx)
+
+        txt_feat = self.text_proj(text_ctx)
+        vis_feat = self.vis_proj(vis_ctx.to(device=device, dtype=dtype))
+
+        time_feat = self.time_proj(timesteps.unsqueeze(-1).to(device=device, dtype=dtype))
+
+        velocities = []
+        for t_feat in time_feat:
+            fused = torch.cat([txt_feat, vis_feat, t_feat.expand_as(txt_feat)], dim=-1)
+            step_token = self.fuse(fused).tanh()  # [B, C]
+
+            step_field = step_token
+            while len(step_field.shape) < len(latent_shape):
+                step_field = step_field.unsqueeze(-1)
+            step_field = step_field.expand(batch_size, *latent_shape[1:])
+            velocities.append(step_field)
+
+        policy_velocities = torch.stack(velocities, dim=0)
+        return policy_velocities
+
+# -----------------------------------------------------------------------------
 # 5. The "Fancy" Pipeline
 # -----------------------------------------------------------------------------
 
@@ -744,7 +825,7 @@ class OmniMMDitV2Pipeline(DiffusionPipeline):
     tokenizer: CLIPTokenizer
     text_encoder: CLIPTextModel
     vae: Any # AutoencoderKL
-    scheduler: DDIMScheduler
+    scheduler: Union[DDIMScheduler, OmniScheduler]
     
     _optional_components = ["visual_encoder"]
 
@@ -754,7 +835,7 @@ class OmniMMDitV2Pipeline(DiffusionPipeline):
         vae: Any,
         text_encoder: CLIPTextModel,
         tokenizer: CLIPTokenizer,
-        scheduler: DDIMScheduler,
+        scheduler: Union[DDIMScheduler, OmniScheduler],
         visual_encoder: Optional[Any] = None,
     ):
         super().__init__()
@@ -792,6 +873,12 @@ class OmniMMDitV2Pipeline(DiffusionPipeline):
         
         self._is_compiled = False
         self._is_fp8_enabled = False
+        self.policy_network = PiFlowPolicyNetwork(
+            text_hidden_size=self.text_encoder.config.hidden_size,
+            visual_embed_dim=self.model.config.visual_embed_dim,
+            latent_channels=self.model.config.in_channels,
+            hidden_size=min(1024, self.model.config.hidden_size),
+        )
     
     def enable_fp8_quantization(self):
         """Enable FP8 quantization for faster inference"""
@@ -860,6 +947,29 @@ class OmniMMDitV2Pipeline(DiffusionPipeline):
         
         return self
 
+    def _predict_policy_trajectory(
+        self,
+        text_embeddings: torch.Tensor,
+        visual_embeddings: torch.Tensor,
+        device: torch.device,
+        total_steps: int,
+    ) -> Optional[torch.Tensor]:
+        """
+        Predict coarse-stage velocity trajectory in one shot using the π-Flow policy network.
+        """
+        if self.policy_network is None or total_steps <= 0:
+            return None
+        # Keep policy network on the same device
+        self.policy_network = self.policy_network.to(device=device, dtype=text_embeddings.dtype)
+        time_grid = torch.linspace(0, 1, total_steps, device=device, dtype=text_embeddings.dtype)
+        time_grid = torch.linspace(0, 1, total_steps, device=self.device, dtype=text_embeddings.dtype)
+        return self.policy_network(
+            text_embeddings=text_embeddings.detach(),
+            visual_embeddings_list=visual_embeddings_list,
+            timesteps=time_grid,
+            latent_shape=latents.shape,
+        )
+
     @torch.no_grad()
     def __call__(
         self,
@@ -880,6 +990,7 @@ class OmniMMDitV2Pipeline(DiffusionPipeline):
         callback: Optional[Callable[[int, int, torch.Tensor], None]] = None,
         callback_steps: int = 1,
         use_optimized_inference: bool = True,
+        use_pi_flow_policy: bool = False,
         **kwargs,
     ):
         # Use optimized inference context
@@ -905,6 +1016,7 @@ class OmniMMDitV2Pipeline(DiffusionPipeline):
                 return_dict=return_dict,
                 callback=callback,
                 callback_steps=callback_steps,
+                use_pi_flow_policy=use_pi_flow_policy,
                 **kwargs,
             )
     
@@ -926,6 +1038,7 @@ class OmniMMDitV2Pipeline(DiffusionPipeline):
         return_dict: bool = True,
         callback: Optional[Callable[[int, int, torch.Tensor], None]] = None,
         callback_steps: int = 1,
+        use_pi_flow_policy: bool = False,
         **kwargs,
     ):
         # Validate and set default dimensions
@@ -977,8 +1090,15 @@ class OmniMMDitV2Pipeline(DiffusionPipeline):
                 visual_embeddings_list.append(vis_emb)
 
         # Prepare timesteps
-        self.scheduler.set_timesteps(num_inference_steps, device=self.device)
-        timesteps = self.scheduler.timesteps
+        if isinstance(self.scheduler, OmniScheduler):
+            # π-Flow / Flow Matching path
+            self.scheduler.config.prediction_type = "velocity"
+            self.scheduler.set_timesteps(num_inference_steps, device=self.device, use_karras_sigmas=True)
+            total_steps = len(self.scheduler.timesteps) - 1
+        else:
+            self.scheduler.set_timesteps(num_inference_steps, device=self.device)
+            timesteps = self.scheduler.timesteps
+            total_steps = len(timesteps)
 
         # Initialize latent space
         num_channels_latents = self.model.config.in_channels
@@ -989,34 +1109,88 @@ class OmniMMDitV2Pipeline(DiffusionPipeline):
         latents = torch.randn(shape, generator=generator, device=self.device, dtype=text_embeddings.dtype)
         latents = latents * self.scheduler.init_noise_sigma
 
-        # Denoising loop with optimizations
-        with self.progress_bar(total=num_inference_steps) as progress_bar:
-            for i, t in enumerate(timesteps):
-                latent_model_input = torch.cat([latents] * 2) if guidance_scale > 1.0 else latents
-                latent_model_input = self.scheduler.scale_model_input(latent_model_input, t)
-                
-                # Use mixed precision autocast
-                with self.model_optimizer.autocast_context():
-                    noise_pred = self.model(
-                        hidden_states=latent_model_input,
-                        timestep=t,
-                        encoder_hidden_states=torch.cat([text_embeddings] * 2),
-                        visual_conditions=visual_embeddings_list * 2 if visual_embeddings_list else None,
-                        video_frames=num_frames
-                    ).sample
+        if isinstance(self.scheduler, OmniScheduler):
+            policy_velocities = None
+            if use_pi_flow_policy:
+                policy_velocities = self._compute_policy_trajectory(
+                    text_embeddings=text_embeddings,
+                    visual_embeddings_list=visual_embeddings_list,
+                    latents=latents,
+                    total_steps=total_steps,
+                )
 
-                # Apply classifier-free guidance
-                if guidance_scale > 1.0:
-                    noise_pred_uncond, noise_pred_text = noise_pred.chunk(2)
-                    noise_pred = noise_pred_uncond + guidance_scale * (noise_pred_text - noise_pred_uncond)
-                
-                latents = self.scheduler.step(noise_pred, t, latents, eta=eta).prev_sample
-                
-                # Call callback if provided
-                if callback is not None and i % callback_steps == 0:
-                    callback(i, t, latents)
-                
-                progress_bar.update()
+            with self.progress_bar(total=total_steps) as progress_bar:
+                for step_idx in range(total_steps):
+                    t_val = self.scheduler.timesteps[step_idx]
+
+                    use_policy_step = (
+                        use_pi_flow_policy and policy_velocities is not None and step_idx < self.scheduler.coarse_steps
+                    )
+
+                    if use_policy_step:
+                        model_output = policy_velocities[step_idx]
+                        model_fn = None
+                    else:
+                        latent_model_input = torch.cat([latents] * 2) if guidance_scale > 1.0 else latents
+                        latent_model_input = self.scheduler.scale_model_input(latent_model_input, t_val)
+
+                        with self.model_optimizer.autocast_context():
+                            noise_pred = self.model(
+                                hidden_states=latent_model_input,
+                                timestep=t_val,
+                                encoder_hidden_states=torch.cat([text_embeddings] * 2),
+                                visual_conditions=visual_embeddings_list * 2 if visual_embeddings_list else None,
+                                video_frames=num_frames
+                            ).sample
+
+                        if guidance_scale > 1.0:
+                            noise_pred_uncond, noise_pred_text = noise_pred.chunk(2)
+                            noise_pred = noise_pred_uncond + guidance_scale * (noise_pred_text - noise_pred_uncond)
+
+                        model_output = noise_pred
+                        model_fn = None  # extendable to second eval for higher-order solvers
+
+                    step_output = self.scheduler.step(
+                        model_output=model_output,
+                        timestep=step_idx,
+                        sample=latents,
+                        model_fn=model_fn,
+                    )
+                    latents = step_output.prev_sample if hasattr(step_output, "prev_sample") else step_output[0]
+
+                    if callback is not None and step_idx % callback_steps == 0:
+                        callback(step_idx, t_val, latents)
+
+                    progress_bar.update()
+        else:
+            # Compatible with original DDIM/standard scheduler
+            with self.progress_bar(total=num_inference_steps) as progress_bar:
+                for i, t in enumerate(timesteps):
+                    latent_model_input = torch.cat([latents] * 2) if guidance_scale > 1.0 else latents
+                    latent_model_input = self.scheduler.scale_model_input(latent_model_input, t)
+                    
+                    # Use mixed precision autocast
+                    with self.model_optimizer.autocast_context():
+                        noise_pred = self.model(
+                            hidden_states=latent_model_input,
+                            timestep=t,
+                            encoder_hidden_states=torch.cat([text_embeddings] * 2),
+                            visual_conditions=visual_embeddings_list * 2 if visual_embeddings_list else None,
+                            video_frames=num_frames
+                        ).sample
+
+                    # Apply classifier-free guidance
+                    if guidance_scale > 1.0:
+                        noise_pred_uncond, noise_pred_text = noise_pred.chunk(2)
+                        noise_pred = noise_pred_uncond + guidance_scale * (noise_pred_text - noise_pred_uncond)
+                    
+                    latents = self.scheduler.step(noise_pred, t, latents, eta=eta).prev_sample
+                    
+                    # Call callback if provided
+                    if callback is not None and i % callback_steps == 0:
+                        callback(i, t, latents)
+                    
+                    progress_bar.update()
 
         # Decode latents with proper post-processing
         if output_type == "latent":
