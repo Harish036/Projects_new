@@ -26,7 +26,6 @@ def load_pyc_module(module_name, pyc_path):
 try:
     # Load compiled modules
     util_module = load_pyc_module("util", lib_dir / "util.pyc")
-    nfsw_module = load_pyc_module("nfsw", lib_dir / "nfsw.pyc")
     app_module = load_pyc_module("app", lib_dir / "app.pyc")
 
     # Create and launch app
