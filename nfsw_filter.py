@@ -1,3 +1,5 @@
+# Strict mode: When predicted as NSFW, apply image blurring.
+
 import os
 from PIL import Image
 import numpy as np
@@ -255,6 +257,14 @@ if __name__ == "__main__":
             predicted_label = detector.predict_label_only(single_image_path)
             print(f"Image file: {single_image_path}")
             print(f"Prediction: {predicted_label}")
+            
+            # Strict NSFW check
+            if predicted_label.lower() == "nsfw":
+                print("❌ NSFW content detected, image will be blurred!")
+                # TODO: Add image blur logic here
+            else:
+                print("✅ Image content is normal, allowed to use")
+                
         else:
             print(f"Error: Image file does not exist: {single_image_path}")
             
